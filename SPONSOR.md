@@ -7,7 +7,7 @@ Four things change. Nothing else in the game needs an edit.
 3. Edit `sponsor.json` (the name on the loading screen, and the line under the logo).
 4. In Firestore, edit `answers` / `current`, field `data`. Change the `s` list: the three sponsor questions. This branch’s server reads them from there, not from `bank`. Leave `b` (the general questions) as it is unless those changed too.
 
-Until the new site is the live one, the current site still reads `bank` / `current`. If both are in use, paste the same `s` list into both documents so they do not drift. After the cutover in `SETUP.md`, only `answers` / `current` matters.
+The live site, until this branch is merged, still reads `bank` / `current`. Paste the same `s` list into both documents so they do not drift. After the cutover in `SETUP.md`, only `answers` / `current` matters.
 
 Do this before the round opens. A change to the questions can take up to 10 minutes to show up. A run already on screen keeps the questions it started with. Players who already have the page open may need to refresh to see a new logo.
 
@@ -67,3 +67,5 @@ Each one is `[question, correct answer, [wrong answers]]`. Up to four wrong answ
 ```
 
 The other questions (`b`) are not pinned. The server still needs at least 37 of them. It picks 37 at random and puts the three sponsor questions into slots 1, 4 and 8. The phone is not sent the right answer.
+
+Save the document. The next run a player starts uses the new questions. A run already on screen keeps the questions it started with.
