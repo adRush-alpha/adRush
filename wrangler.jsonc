@@ -1,0 +1,43 @@
+{
+  // Live worker. A plain `wrangler deploy` replaces the live site.
+  // Practice deploys use `wrangler deploy --env preview` and do not.
+  "name": "adrush",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.01 }
+  },
+  "assets": {
+    "directory": ".",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "adrush-825e9"
+  },
+  "env": {
+    "preview": {
+      "name": "adrush-preview",
+      "main": "worker/index.js",
+      "compatibility_date": "2026-12-01",
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true, "head_sampling_rate": 1 },
+        "traces": { "enabled": true, "head_sampling_rate": 0.01 }
+      },
+      "assets": {
+        "directory": ".",
+        "binding": "ASSETS",
+        "run_worker_first": ["/api/*"]
+      },
+      // Any day is a play day, so the game can be tried on a Sunday.
+      // Never set SCHEDULE on the live worker.
+      "vars": {
+        "FIREBASE_PROJECT_ID": "adrush-825e9",
+        "SCHEDULE": "open"
+      }
+    }
+  }
+}

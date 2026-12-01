@@ -1,3 +1,15 @@
 .git
 .wrangler
 README.md
+worker
+test
+firestore.rules
+SETUP.md
+QUESTIONS.md
+questions.example.json
+wrangler.jsonc
+package.json
+.gitignore
+.dev.vars
+node_modules
+service-account*.json
