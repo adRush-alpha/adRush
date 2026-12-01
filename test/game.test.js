@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  better, buildRun, canStart, CLOCK_SKEW_MS, grade, importRunKey, MAX_GRACE_MS,
-  MIN_TAP_MS, openToken, parseBank, QUIZ_MS, roundKey, roundState, scoreKey, seal
+  applyTap, better, buildRun, canStart, chargeThink, newRun, parseBank,
+  publicQuestions, QUIZ_MS, roundKey, roundState, scoreKey, TAP_GRACE_MS
 } from '../worker/game.js';
 
 const at = (iso) => Date.parse(iso);
@@ -93,91 +93,75 @@ test('question file accepts the old bank/current string', () => {
   assert.equal(parseBank(raw).s.length, 3);
 });
 
-function taps(n, step, choice) {
-  const out = [];
-  for (let i = 0; i < n; i++) out.push({ i, c: typeof choice === 'function' ? choice(i) : choice, t: (i + 1) * step });
-  return out;
-}
-
-function marked(overrides) {
-  const ans = Array.from({ length: 40 }, () => 0);
-  return grade({
-    ans,
+function fresh() {
+  return newRun({
+    uid: 'u',
+    round: 1,
+    used: 1,
+    name: 'A',
+    ans: Array.from({ length: 40 }, () => 0),
     nopt: Array.from({ length: 40 }, () => 5),
-    sponsor: [1, ...Array.from({ length: 18 }, () => 0), 1, ...Array.from({ length: 19 }, () => 0), 1],
-    ...overrides
+    sponsor: [1, ...Array.from({ length: 18 }, () => 0), 1, ...Array.from({ length: 19 }, () => 0), 1]
   });
 }
 
-test('honest run keeps the phone time when the network gap is inside the grace', () => {
-  const client = taps(40, 1000, 0);
-  const clientEnd = 40000;
-  const result = marked({ startMs: 0, finishMs: clientEnd + 2000, taps: client });
-  assert.equal(result.ok, true);
-  assert.equal(result.done, 40);
-  assert.equal(result.wrong, 0);
-  assert.equal(result.t, 40000);
-  assert.equal(result.timedOut, false);
-  assert.deepEqual(result.sponsor, [1, 1, 1]);
+test('connection time is given back, and a lied-about fast tap is not', () => {
+  const honest = chargeThink(3000, 800);
+  assert.equal(honest.ok, true);
+  assert.equal(honest.charged, 800);
+  const lied = chargeThink(10000, 100);
+  assert.equal(lied.ok, true);
+  assert.equal(lied.charged, 10000 - TAP_GRACE_MS);
+  assert.equal(chargeThink(1000, 5000).code, 'clock');
+  assert.equal(chargeThink(20, 20).code, 'fast');
 });
 
-test('a slow finish cannot be reported as a fast run', () => {
-  const client = taps(40, 200, 0);
-  const result = marked({ startMs: 0, finishMs: 60000, taps: client });
-  assert.equal(result.ok, true);
-  assert.equal(result.done, 40);
-  assert.ok(result.t >= 60000 - MAX_GRACE_MS);
-  assert.ok(result.t > 8000);
+test('a wrong tap adds 2 seconds and the right tap is told only after it is chosen', () => {
+  const run = fresh();
+  run.qSentAt = 1000;
+  const wrong = applyTap(run, { i: 0, c: 1, clientMs: 500 }, 1500);
+  assert.equal(wrong.result.correct, 0);
+  assert.equal(wrong.result.answer, undefined);
+  assert.equal(wrong.result.pen, 2000);
+  assert.equal(wrong.result.wrong, 1);
+  assert.equal(JSON.stringify(wrong.result).includes('"ans"'), false);
+  const again = applyTap(run, { i: 0, c: 1, clientMs: 100 }, 1600);
+  assert.equal(again.repeat, true);
+  assert.equal(run.pen, 2000);
+  const skip = applyTap(run, { i: 1, c: 0, clientMs: 400 }, 2000);
+  assert.equal(skip.code, 'order');
+  const right = applyTap(run, { i: 0, c: 0, clientMs: 400 }, 2200);
+  assert.equal(right.result.correct, 1);
+  assert.equal(right.result.answer, 0);
+  assert.equal(right.result.done, 1);
+  assert.equal(right.result.t, 500 + 400 + 2000);
+  assert.equal(run.i, 1);
 });
 
-test('timestamps longer than the server saw are rejected', () => {
-  const result = marked({ startMs: 0, finishMs: 10000, taps: taps(40, 1000, 0) });
-  assert.equal(result.ok, false);
-  assert.equal(result.code, 'clock');
+test('time running out does not count the late tap', () => {
+  const run = fresh();
+  run.qSentAt = 0;
+  run.elapsed = 79000;
+  const late = applyTap(run, { i: 0, c: 0, clientMs: 2000 }, 2000);
+  assert.equal(late.result.over, 1);
+  assert.equal(late.result.timedOut, 1);
+  assert.equal(late.result.done, 0);
+  assert.equal(late.result.answer, undefined);
+  assert.equal(QUIZ_MS, 80000);
 });
 
-test('taps closer than a human gap are rejected', () => {
-  const result = marked({
-    startMs: 0,
-    finishMs: 5000,
-    taps: [{ i: 0, c: 0, t: MIN_TAP_MS }, { i: 1, c: 0, t: MIN_TAP_MS + 30 }]
+test('the phone payload has questions and no answer index', () => {
+  let n = 0;
+  const run = buildRun(bank(), () => {
+    n += 1;
+    return ((n * 17) % 100) / 100;
   });
-  assert.equal(result.code, 'fast');
-});
-
-test('a run that reaches the server too fast to have been played is rejected', () => {
-  const result = marked({ startMs: 0, finishMs: 500, taps: taps(40, MIN_TAP_MS, 0) });
-  assert.equal(result.ok, false);
-});
-
-test('wrong answers add 2 seconds and can use up the clock', () => {
-  const penalties = marked({
-    startMs: 0,
-    finishMs: 4000,
-    taps: [
-      { i: 0, c: 1, t: 1000 },
-      { i: 1, c: 0, t: 2000 },
-      { i: 2, c: 0, t: 3000 }
-    ]
-  });
-  assert.equal(penalties.done, 2);
-  assert.equal(penalties.wrong, 1);
-  assert.equal(penalties.t, 5000);
-
-  const late = marked({
-    startMs: 0,
-    finishMs: 81000,
-    taps: [
-      { i: 0, c: 1, t: 79000 },
-      { i: 1, c: 0, t: 79500 }
-    ]
-  });
-  assert.equal(late.done, 0);
-  assert.equal(late.wrong, 1);
-  assert.equal(late.timedOut, true);
-  assert.ok(81000 <= 100000);
-  assert.ok(QUIZ_MS === 80000);
-  assert.ok(CLOCK_SKEW_MS > 0);
+  const qs = publicQuestions(run);
+  assert.equal(qs[0].sp, 0);
+  assert.equal(qs[19].sp, 1);
+  assert.equal(qs[39].sp, 2);
+  assert.equal(qs[1].sp, null);
+  assert.equal(JSON.stringify(qs).includes('"ans"'), false);
 });
 
 test('ranking number matches the old score key', () => {
@@ -193,25 +177,13 @@ test('ranking number matches the old score key', () => {
   assert.equal(better({ round: round - 1, region: 'AF', key: key + 10 }, round, key), true);
 });
 
-test('the answer token does not reveal the key, and a changed token is rejected', async () => {
-  const key = await importRunKey(Buffer.from(new Uint8Array(32).map((_, i) => i + 1)).toString('base64'));
-  const token = await seal(key, { v: 1, ans: [1, 2, 3] });
-  assert.equal(token.includes('ans'), false);
-  const opened = await openToken(key, token);
-  assert.deepEqual(opened.ans, [1, 2, 3]);
-  const chars = token.split('');
-  chars[20] = chars[20] === 'a' ? 'b' : 'a';
-  await assert.rejects(() => openToken(key, chars.join('')));
-});
-
-test('the player page no longer loads or writes the answer bank', () => {
+test('the player page still praises a streak and does not write scores itself', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.equal(html.includes("doc(db,'bank'"), false);
-  assert.equal(html.includes('/api/run/start'), true);
-  assert.equal(html.includes('/api/run/finish'), true);
-  assert.equal(html.includes("action:'start_run'"), true);
+  assert.equal(html.includes('/api/run/answer'), true);
+  assert.equal(html.includes('function praise'), true);
+  assert.equal(html.includes('.opt.bad'), true);
   assert.equal(html.includes("doc(db,'scores'"), true);
   assert.equal(html.includes('setDoc(doc(db,\'scores\''), false);
-  assert.equal(html.includes('setDoc(doc(db,\'players\''), false);
   assert.equal(html.includes('setDoc(doc(db,\'claims\''), true);
 });

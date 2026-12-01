@@ -1,15 +1,17 @@
 // adRush scoring Worker.
 //
-// The phone plays the 40 questions on its own, so a slow connection does not
-// add a wait between taps. This Worker is called twice per run:
-//   POST /api/run/start   checks the round, the 10-try limit and Turnstile,
-//                         then returns shuffled questions with no answers
-//   POST /api/run/finish  marks the taps, times the run on this clock, and
-//                         is the only thing that writes scores and try counts
+// The phone shows praise, the red X and the −2s jump itself. Answers are
+// checked one tap at a time and are never sent ahead of the tap.
+//   POST /api/run/start    round, tries, Turnstile, shuffled questions
+//   POST /api/run/arm      starts the clock when question 1 is on screen
+//   POST /api/run/answer   right or wrong for the tap they just made
+//   POST /api/run/finish   time's up; the score comes from the server's record
+//
+// The live run, including the answer key, is kept in a Durable Object.
+// Taps do not read or write Firestore.
 //
 // Secrets (set with wrangler, never put them in this file):
 //   FIREBASE_SERVICE_ACCOUNT   the Firebase admin key JSON
-//   RUN_KEY                    32 random bytes, base64, locks the answer token
 //   TURNSTILE_SECRET_KEY       Turnstile secret
 //   TURNSTILE_SITE_KEY         Turnstile site key (public, stored as a secret
 //                              so a deploy does not wipe it)
@@ -18,8 +20,8 @@
 // SCHEDULE=open (preview only) lets a practice deploy run on any day.
 
 import {
-  better, buildRun, canStart, grade, importRunKey, openToken, parseBank,
-  roundKey, roundState, scoreKey, seal, TRIES
+  applyTap, better, buildRun, canStart, closeRun, newRun, parseBank,
+  publicQuestions, roundKey, roundState, scoreKey, TRIES
 } from './game.js';
 
 const MSG = {
@@ -29,6 +31,7 @@ const MSG = {
   closed: 'This round is closed.',
   closing: 'This round is about to close. Come back next round.',
   tries: 'You have no tries left this round.',
+  order: 'That tap did not count. Keep going.',
   questions: 'Questions are not ready yet. Please try again shortly.',
   fast: 'That run could not be saved. Please play it again.',
   clock: 'That run could not be saved. Please play it again.',
@@ -46,7 +49,7 @@ const MAX_BODY = 20000;
 
 let bankMem = null;
 let googleToken = null;
-let runKeyPromise = null;
+let signingKeyPromise = null;
 let accountCache = null;
 let certCache = { at: 0, keys: new Map() };
 
@@ -184,7 +187,6 @@ function projectOf(env) {
   return account(env).project_id;
 }
 
-let signingKeyPromise = null;
 function signingKey(env) {
   account(env);
   if (!signingKeyPromise) {
@@ -428,18 +430,6 @@ async function loadBank(env, ctx) {
   return data;
 }
 
-function runKey(env) {
-  if (!env.RUN_KEY) throw fail('server', 500);
-  if (!runKeyPromise) {
-    runKeyPromise = importRunKey(env.RUN_KEY).catch((err) => {
-      runKeyPromise = null;
-      logErr('run_key', err);
-      throw fail('server', 500);
-    });
-  }
-  return runKeyPromise;
-}
-
 async function readJson(request) {
   const length = Number(request.headers.get('content-length') || 0);
   if (length > MAX_BODY) throw fail('bad');
@@ -530,6 +520,103 @@ function config(env) {
   });
 }
 
+function runIdOk(id) {
+  return typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
+}
+
+async function roomCall(env, runId, body) {
+  if (!env.RUNS || !runIdOk(runId)) throw fail('used');
+  const stub = env.RUNS.get(env.RUNS.idFromName(runId));
+  const response = await stub.fetch('https://run.internal/', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw fail(data.code && MSG[data.code] ? data.code : 'server', response.status);
+  return data;
+}
+
+async function persistScore(env, uid, runId, result) {
+  if (!result || !Number.isInteger(result.done)) throw fail('server', 502);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const player = await getDoc(env, 'players/' + uid);
+    if (!player.exists) throw fail('used');
+    if (!safeEqual(player.data.nonce || '', runId)) {
+      if (safeEqual(player.data.lastNonce || '', runId)) return storedResult(player);
+      throw fail('used');
+    }
+    if (player.data.used !== result.used || player.data.round !== result.round) throw fail('used');
+    const done = result.done;
+    const t = result.t || 0;
+    const wrong = result.wrong || 0;
+    const key = done > 0 ? scoreKey(done, t) : 0;
+    const score = done > 0 ? await getDoc(env, 'scores/' + uid) : { exists: false, data: {}, updateTime: null };
+    const prev = score.exists ? score.data : null;
+    const protectLive = env.SCHEDULE === 'open' && prev && prev.round !== result.round;
+    const save = done > 0 && !protectLive && better(prev, result.round, key);
+    const best = save ? { done, t } : (prev && prev.round === result.round ? { done: prev.done, t: prev.t } : null);
+    const writes = [{
+      path: 'players/' + uid,
+      updateTime: player.updateTime,
+      fields: {
+        name: typeof player.data.name === 'string' ? player.data.name : 'Player',
+        region: 'AF',
+        round: player.data.round,
+        used: player.data.used,
+        nonce: '',
+        lastNonce: runId,
+        lastTry: result.used,
+        lastDone: done,
+        lastT: t,
+        lastWrong: wrong,
+        lastSaved: save ? 1 : 0,
+        lastTimed: result.timedOut ? 1 : 0,
+        lastCode: 'ok'
+      }
+    }];
+    if (save) {
+      writes.push({
+        path: 'scores/' + uid,
+        updateTime: score.updateTime,
+        timeFields: ['at'],
+        fields: {
+          name: writes[0].fields.name,
+          region: 'AF',
+          round: result.round,
+          done,
+          t,
+          key,
+          rkey: roundKey(result.round, done, t),
+          run: result.used
+        }
+      });
+    }
+    const response = await commit(env, writes);
+    if (response.ok) {
+      log('finish', { uid, round: result.round, done, t, saved: save ? 1 : 0, protectLive: protectLive ? 1 : 0 });
+      return publicResult({ done, wrong, t, timedOut: result.timedOut, sponsor: [null, null, null] }, save, result.used, best);
+    }
+    if (response.status === 409) continue;
+    throw fail('server', 502);
+  }
+  throw fail('server', 503);
+}
+
+function tapBody(result, extra) {
+  const out = {
+    correct: result.correct ? 1 : 0,
+    rem: result.rem,
+    pen: result.pen,
+    wrong: result.wrong,
+    done: result.done,
+    t: result.t || 0,
+    over: result.over ? 1 : 0,
+    timedOut: result.timedOut ? 1 : 0
+  };
+  if (result.correct && Number.isInteger(result.answer)) out.answer = result.answer;
+  return Object.assign(out, extra || {});
+}
+
 async function start(request, env, ctx) {
   const body = await readJson(request);
   const user = await verifyUser(env, request);
@@ -546,136 +633,56 @@ async function start(request, env, ctx) {
     return buf[0] / 4294967296;
   });
   const spent = await spendTry(env, user.uid, name, gate.state.id);
-  const startMs = Date.now();
-  const token = await seal(await runKey(env), {
-    v: 1,
+  await roomCall(env, spent.nonce, {
+    op: 'begin',
     uid: user.uid,
     round: gate.state.id,
     used: spent.used,
-    nonce: spent.nonce,
-    start: startMs,
+    name,
     ans: built.ans,
     nopt: built.nopt,
     sponsor: built.sponsor
   });
   log('start', { uid: user.uid, round: gate.state.id, used: spent.used, test: turnstile.test ? 1 : 0 });
   return json({
-    token,
+    runId: spent.nonce,
     used: spent.used,
     left: TRIES - spent.used,
     round: gate.state.id,
     quizMs: 80000,
-    qs: built.qs.map((q) => ({ q: q.q, o: q.o }))
+    rem: 80000,
+    qs: publicQuestions(built)
   });
 }
 
-function tokenShape(data, uid) {
-  if (!data || data.uid !== uid) return false;
-  if (!Number.isInteger(data.round) || !Number.isInteger(data.used) || !Number.isInteger(data.start)) return false;
-  if (data.used < 1 || data.used > TRIES) return false;
-  if (typeof data.nonce !== 'string' || data.nonce.length !== 32) return false;
-  if (!Array.isArray(data.ans) || data.ans.length !== 40) return false;
-  if (!Array.isArray(data.nopt) || data.nopt.length !== 40) return false;
-  if (!Array.isArray(data.sponsor) || data.sponsor.length !== 40) return false;
-  return true;
+async function arm(request, env) {
+  const body = await readJson(request);
+  const user = await verifyUser(env, request);
+  const data = await roomCall(env, body.runId, { op: 'arm', uid: user.uid, now: Date.now() });
+  return json({ rem: data.rem });
+}
+
+async function answer(request, env) {
+  const body = await readJson(request);
+  const user = await verifyUser(env, request);
+  const data = await roomCall(env, body.runId, {
+    op: 'answer',
+    uid: user.uid,
+    i: body.i,
+    c: body.c,
+    clientMs: body.clientMs,
+    now: Date.now()
+  });
+  let extra = {};
+  if (data.over) extra = await persistScore(env, user.uid, body.runId, data);
+  return json(tapBody(data, extra));
 }
 
 async function finish(request, env) {
   const body = await readJson(request);
   const user = await verifyUser(env, request);
-  let packed;
-  try {
-    packed = await openToken(await runKey(env), body.token);
-  } catch (e) {
-    throw fail('used');
-  }
-  if (!tokenShape(packed, user.uid)) throw fail('used');
-  const taps = Array.isArray(body.taps) ? body.taps.slice(0, 41) : null;
-  if (!taps) throw fail('bad');
-  const finishMs = Date.now();
-  const graded = grade({
-    startMs: packed.start,
-    finishMs,
-    taps,
-    ans: packed.ans,
-    nopt: packed.nopt,
-    sponsor: packed.sponsor
-  });
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const player = await getDoc(env, 'players/' + user.uid);
-    if (!player.exists) throw fail('used');
-    if (!safeEqual(player.data.nonce || '', packed.nonce)) {
-      if (safeEqual(player.data.lastNonce || '', packed.nonce)) return json(storedResult(player));
-      throw fail('used');
-    }
-    const code = graded.ok ? 'ok' : graded.code;
-    const done = graded.ok ? graded.done : 0;
-    const t = graded.ok ? graded.t : 0;
-    const wrong = graded.ok ? graded.wrong : 0;
-    const key = graded.ok && done > 0 ? scoreKey(done, t) : 0;
-    const score = graded.ok && done > 0 ? await getDoc(env, 'scores/' + user.uid) : { exists: false, data: {}, updateTime: null };
-    const prev = score.exists ? score.data : null;
-    // A practice deploy (SCHEDULE=open) must not replace a real round's score
-    // on this account. Same-round practice still updates, so use a spare login.
-    const protectLive = env.SCHEDULE === 'open' && prev && prev.round !== packed.round;
-    const save = graded.ok && done > 0 && !protectLive && better(prev, packed.round, key);
-    const best = save ? { done, t } : (prev && prev.round === packed.round ? { done: prev.done, t: prev.t } : null);
-    if (player.data.used !== packed.used || player.data.round !== packed.round) throw fail('used');
-    const writes = [{
-      path: 'players/' + user.uid,
-      updateTime: player.updateTime,
-      fields: {
-        name: typeof player.data.name === 'string' ? player.data.name : 'Player',
-        region: 'AF',
-        round: player.data.round,
-        used: player.data.used,
-        nonce: '',
-        lastNonce: packed.nonce,
-        lastTry: packed.used,
-        lastDone: done,
-        lastT: t,
-        lastWrong: wrong,
-        lastSaved: save ? 1 : 0,
-        lastTimed: graded.ok && graded.timedOut ? 1 : 0,
-        lastCode: code
-      }
-    }];
-    if (save) {
-      writes.push({
-        path: 'scores/' + user.uid,
-        updateTime: score.updateTime,
-        timeFields: ['at'],
-        fields: {
-          name: writes[0].fields.name,
-          region: 'AF',
-          round: packed.round,
-          done,
-          t,
-          key,
-          rkey: roundKey(packed.round, done, t),
-          run: packed.used
-        }
-      });
-    }
-    const response = await commit(env, writes);
-    if (response.ok) {
-      log('finish', {
-        uid: user.uid,
-        round: packed.round,
-        done,
-        t,
-        saved: save ? 1 : 0,
-        code,
-        protectLive: protectLive ? 1 : 0
-      });
-      if (!graded.ok) throw fail(graded.code);
-      return json(publicResult(graded, save, writes[0].fields.used, best));
-    }
-    if (response.status === 409) continue;
-    throw fail('server', 502);
-  }
-  throw fail('server', 503);
+  const data = await roomCall(env, body.runId, { op: 'close', uid: user.uid, now: Date.now() });
+  return json(await persistScore(env, user.uid, body.runId, data));
 }
 
 export default {
@@ -686,6 +693,8 @@ export default {
         if (request.method === 'GET' && url.pathname === '/api/health') return json({ ok: true });
         if (request.method === 'GET' && url.pathname === '/api/config') return config(env);
         if (request.method === 'POST' && url.pathname === '/api/run/start') return await start(request, env, ctx);
+        if (request.method === 'POST' && url.pathname === '/api/run/arm') return await arm(request, env);
+        if (request.method === 'POST' && url.pathname === '/api/run/answer') return await answer(request, env);
         if (request.method === 'POST' && url.pathname === '/api/run/finish') return await finish(request, env);
         return json({ error: 'Not found', code: 'bad' }, 404);
       } catch (err) {
@@ -700,3 +709,78 @@ export default {
     return env.ASSETS.fetch(request);
   }
 };
+
+// One live run. The answer key stays here. Requests for the same run are
+// applied one at a time, so a question cannot be answered twice.
+export class RunRoom {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.run = null;
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      this.run = await ctx.storage.get('run');
+    });
+  }
+
+  async fetch(request) {
+    await this.ready;
+    let body;
+    try {
+      body = await request.json();
+    } catch (e) {
+      return json({ code: 'bad' }, 400);
+    }
+    try {
+      if (body.op === 'begin') return json(await this.begin(body));
+      if (body.op === 'arm') return json(await this.arm(body));
+      if (body.op === 'answer') return json(await this.answer(body));
+      if (body.op === 'close') return json(await this.close(body));
+      return json({ code: 'bad' }, 404);
+    } catch (err) {
+      const code = err && err.code && MSG[err.code] ? err.code : 'server';
+      return json({ code }, err && err.status ? err.status : 400);
+    }
+  }
+
+  async save() {
+    await this.ctx.storage.put('run', this.run);
+  }
+
+  owned(body) {
+    if (!this.run || this.run.uid !== body.uid) throw fail('used');
+  }
+
+  async begin(body) {
+    if (this.run && this.run.uid === body.uid && this.run.i === 0 && !this.run.over && !this.run.tried.length) {
+      return { ok: 1 };
+    }
+    this.run = newRun(body);
+    await this.save();
+    return { ok: 1 };
+  }
+
+  async arm(body) {
+    this.owned(body);
+    if (!this.run.qSentAt) {
+      this.run.qSentAt = body.now;
+      await this.save();
+    }
+    return { rem: Math.max(0, 80000 - this.run.elapsed - this.run.pen) };
+  }
+
+  async answer(body) {
+    this.owned(body);
+    const judged = applyTap(this.run, body, body.now);
+    if (!judged.ok) throw fail(judged.code || 'bad');
+    await this.save();
+    return judged.result;
+  }
+
+  async close(body) {
+    this.owned(body);
+    const closed = closeRun(this.run, body.now);
+    if (!closed.ok) throw fail(closed.code || 'used');
+    await this.save();
+    return closed.result;
+  }
+}

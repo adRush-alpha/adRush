@@ -8,8 +8,10 @@
 export const QUIZ_MS = 80000;
 export const PENALTY_MS = 2000;
 export const CLOSE_MS = 180000;
-export const MIN_TAP_MS = 120;
-export const MAX_GRACE_MS = 5000;
+export const MIN_TAP_MS = 50;
+// Per tap, give back at most this much of the gap between "server sent the
+// question" and "server got the tap". That gap is mostly the connection.
+export const TAP_GRACE_MS = 3000;
 export const CLOCK_SKEW_MS = 2000;
 export const MAX_RUN_MS = 100000;
 export const TRIES = 10;
@@ -115,68 +117,134 @@ export function buildRun(bank, rand) {
   };
 }
 
-// Mark one run.
-// startMs / finishMs are the Worker clock. taps are the phone's own timings.
-// We trust the Worker clock for the length of the run, and give back at most
-// MAX_GRACE_MS for the network. Tap times that could not have happened are rejected.
-export function grade({ startMs, finishMs, taps, ans, nopt, sponsor }) {
-  if (!Number.isFinite(startMs) || !Number.isFinite(finishMs)) return { ok: false, code: 'expired' };
-  const serverElapsed = finishMs - startMs;
-  if (serverElapsed < 0 || serverElapsed > MAX_RUN_MS) return { ok: false, code: 'expired' };
-  if (!Array.isArray(taps) || !Array.isArray(ans) || ans.length !== 40) return { ok: false, code: 'bad' };
-  if (!Array.isArray(nopt) || nopt.length !== 40 || !Array.isArray(sponsor)) return { ok: false, code: 'bad' };
-  if (taps.length > 40) return { ok: false, code: 'bad' };
+// Questions the phone is allowed to see. No answer index.
+export function publicQuestions(built) {
+  let seen = 0;
+  return built.qs.map((q, i) => {
+    const sp = built.sponsor[i] ? seen : null;
+    if (built.sponsor[i]) seen += 1;
+    return { q: q.q, o: q.o.slice(), sp };
+  });
+}
 
-  let prev = 0;
-  for (let n = 0; n < taps.length; n++) {
-    const tap = taps[n];
-    if (!tap || typeof tap !== 'object') return { ok: false, code: 'bad' };
-    if (tap.i !== n) return { ok: false, code: 'bad' };
-    if (!Number.isInteger(tap.c) || tap.c < 0 || tap.c >= nopt[n]) return { ok: false, code: 'bad' };
-    if (!Number.isInteger(tap.t) || tap.t < prev + MIN_TAP_MS || tap.t > QUIZ_MS + CLOCK_SKEW_MS) {
-      return { ok: false, code: 'fast' };
-    }
-    prev = tap.t;
+export function newRun(fields) {
+  return {
+    uid: fields.uid,
+    round: fields.round,
+    used: fields.used,
+    name: fields.name,
+    ans: fields.ans,
+    nopt: fields.nopt,
+    sponsor: fields.sponsor,
+    i: 0,
+    tried: [],
+    elapsed: 0,
+    pen: 0,
+    done: 0,
+    wrong: 0,
+    t: 0,
+    qSentAt: 0,
+    over: false,
+    timedOut: false,
+    last: null
+  };
+}
+
+export function remaining(run) {
+  return Math.max(0, QUIZ_MS - run.elapsed - run.pen);
+}
+
+// serverGap is how long the server waited after it sent the question.
+// clientMs is how long the phone says the player was looking at it.
+// The difference is the connection. Give that back, up to TAP_GRACE_MS.
+export function chargeThink(serverGap, clientMs) {
+  if (!Number.isInteger(clientMs) || clientMs < 0 || clientMs > QUIZ_MS + CLOCK_SKEW_MS) {
+    return { ok: false, code: 'bad' };
   }
-  if (taps.length && serverElapsed + CLOCK_SKEW_MS < taps.length * MIN_TAP_MS) {
-    return { ok: false, code: 'fast' };
+  if (!Number.isFinite(serverGap) || serverGap < 0) return { ok: false, code: 'clock' };
+  if (clientMs > serverGap + CLOCK_SKEW_MS) return { ok: false, code: 'clock' };
+  const credit = Math.min(Math.max(serverGap - clientMs, 0), TAP_GRACE_MS);
+  const charged = Math.round(serverGap - credit);
+  if (charged < MIN_TAP_MS) return { ok: false, code: 'fast' };
+  return { ok: true, charged };
+}
+
+function snapshot(run, extra) {
+  return Object.assign({
+    rem: remaining(run),
+    pen: run.pen,
+    wrong: run.wrong,
+    done: run.done,
+    t: run.t,
+    over: run.over ? 1 : 0,
+    timedOut: run.timedOut ? 1 : 0,
+    round: run.round,
+    used: run.used
+  }, extra);
+}
+
+// One tap. Mutates run. The correct option is included only when this tap is right.
+export function applyTap(run, input, now) {
+  if (!run) return { ok: false, code: 'used' };
+  if (run.last && run.last.i === input.i && run.last.c === input.c) {
+    return { ok: true, repeat: true, result: Object.assign({}, run.last.result, { rem: remaining(run) }) };
+  }
+  if (run.over) return { ok: false, code: 'order' };
+  if (!Number.isInteger(input.i) || !Number.isInteger(input.c)) return { ok: false, code: 'bad' };
+  if (input.i !== run.i) return { ok: false, code: 'order' };
+  if (input.c < 0 || input.c >= run.nopt[run.i]) return { ok: false, code: 'bad' };
+  if (run.tried.includes(input.c)) return { ok: false, code: 'order' };
+
+  const sentAt = run.qSentAt || (now - Math.min(Math.max(input.clientMs || 0, 0), QUIZ_MS));
+  const think = chargeThink(now - sentAt, input.clientMs);
+  if (!think.ok) return think;
+  if (!run.qSentAt) run.qSentAt = sentAt;
+
+  if (run.elapsed + run.pen >= QUIZ_MS || run.elapsed + think.charged + run.pen >= QUIZ_MS) {
+    run.elapsed = Math.min(QUIZ_MS, run.elapsed + think.charged);
+    run.over = true;
+    run.timedOut = true;
+    run.qSentAt = now;
+    const result = snapshot(run, { correct: 0 });
+    run.last = { i: input.i, c: input.c, result: Object.assign({}, result) };
+    return { ok: true, result };
   }
 
-  const clientEnd = taps.length ? taps[taps.length - 1].t : 0;
-  if (clientEnd > serverElapsed + CLOCK_SKEW_MS) return { ok: false, code: 'clock' };
-
-  const gap = serverElapsed - clientEnd;
-  const credit = Math.min(Math.max(gap, 0), MAX_GRACE_MS);
-  const adjust = taps.length ? serverElapsed - credit - clientEnd : 0;
-
-  let pen = 0;
-  let done = 0;
-  let wrong = 0;
-  let t = 0;
-  let timedOut = false;
-  const sponsorAt = [];
-  for (let i = 0; i < sponsor.length; i++) if (sponsor[i]) sponsorAt.push(i);
-  const sponsorHits = sponsorAt.map(() => null);
-
-  for (const tap of taps) {
-    const at = Math.max(0, tap.t + adjust);
-    if (at + pen >= QUIZ_MS) {
-      timedOut = true;
-      break;
+  run.elapsed += think.charged;
+  const correct = input.c === run.ans[run.i];
+  if (!correct) {
+    run.wrong += 1;
+    run.pen += PENALTY_MS;
+    run.tried = run.tried.concat([input.c]);
+    run.qSentAt = now;
+    if (run.elapsed + run.pen >= QUIZ_MS) {
+      run.over = true;
+      run.timedOut = true;
     }
-    const correct = tap.c === ans[tap.i];
-    const slot = sponsorAt.indexOf(tap.i);
-    if (slot >= 0) sponsorHits[slot] = correct ? 1 : 0;
-    if (correct) {
-      done += 1;
-      t = Math.round(at + pen);
-    } else {
-      wrong += 1;
-      pen += PENALTY_MS;
-    }
+    const result = snapshot(run, { correct: 0 });
+    run.last = { i: input.i, c: input.c, result: Object.assign({}, result) };
+    return { ok: true, result };
   }
-  if (!timedOut && taps.length < 40) timedOut = true;
-  return { ok: true, done, wrong, t, timedOut, sponsor: sponsorHits };
+
+  run.done += 1;
+  run.t = run.elapsed + run.pen;
+  run.i += 1;
+  run.tried = [];
+  run.qSentAt = now;
+  if (run.i >= 40) run.over = true;
+  const result = snapshot(run, { correct: 1, answer: input.c });
+  run.last = { i: input.i, c: input.c, result: Object.assign({}, result) };
+  return { ok: true, result };
+}
+
+export function closeRun(run, now) {
+  if (!run) return { ok: false, code: 'used' };
+  if (!run.over) {
+    run.over = true;
+    run.timedOut = run.i < 40;
+    run.qSentAt = now || run.qSentAt;
+  }
+  return { ok: true, result: snapshot(run, { correct: 0 }) };
 }
 
 // Same ranking number the old page wrote: more correct answers first, then a faster time.
@@ -195,56 +263,3 @@ export function better(prev, round, key) {
   return key > prev.key;
 }
 
-function bytesToString(bytes) {
-  let s = '';
-  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-  return s;
-}
-
-export function base64url(bytes) {
-  return btoa(bytesToString(bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-export function base64urlDecode(text) {
-  const pad = text.length % 4 === 0 ? '' : '='.repeat(4 - (text.length % 4));
-  const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/') + pad);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-export async function importRunKey(b64) {
-  const raw = Uint8Array.from(atob(String(b64 || '')), (c) => c.charCodeAt(0));
-  if (raw.byteLength !== 32) throw new Error('RUN_KEY must be 32 bytes, base64');
-  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
-}
-
-export async function seal(key, payload) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
-    key,
-    new TextEncoder().encode(JSON.stringify(payload))
-  ));
-  const out = new Uint8Array(iv.length + ct.length);
-  out.set(iv, 0);
-  out.set(ct, iv.length);
-  return base64url(out);
-}
-
-export async function openToken(key, token) {
-  if (typeof token !== 'string' || token.length < 20 || token.length > 4000) {
-    throw Object.assign(new Error('token'), { code: 'used' });
-  }
-  const bytes = base64urlDecode(token);
-  if (bytes.length < 13) throw Object.assign(new Error('token'), { code: 'used' });
-  let plain;
-  try {
-    plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, key, bytes.slice(12));
-  } catch (e) {
-    throw Object.assign(new Error('token'), { code: 'used' });
-  }
-  const data = JSON.parse(new TextDecoder().decode(plain));
-  if (!data || data.v !== 1) throw Object.assign(new Error('token'), { code: 'used' });
-  return data;
-}

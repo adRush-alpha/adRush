@@ -2,19 +2,17 @@
 
 Merging this into `main` replaces the live site within about a minute. The live game will not start until the steps below are done. **Do not merge, and do not run a plain `wrangler deploy`, until you have played a practice game.**
 
-Nothing in this folder is a password. The three secret values stay in Cloudflare, not in GitHub.
+Nothing in this folder is a password. The secret values stay in Cloudflare, not in GitHub.
 
 ## What changed, in plain words
 
-The phone still shows the ad, the countdown and the 40 questions, and each tap is instant. It does **not** mark the answers any more.
+The phone still shows the ad, the countdown, the praise words (Good, Great, Amazing…), the red strike-through and the clock jumping down 2 seconds on a wrong tap. It does **not** know the answers before the tap.
 
 1. Near the end of the countdown the site asks the server to start a run. The server checks that a round is open, that this player has a try left (10 per round), and that Cloudflare Turnstile accepts the browser. It writes the try down and sends 40 shuffled questions **without** the right answers.
-2. The player taps through on the phone. One tap per question. The phone is not told right or wrong during the run.
-3. At the end the phone sends the taps and the time it saw. The server marks them. The length of the run is the server's own clock, minus up to 5 seconds for a slow connection. Impossible times are thrown out. If this run is the player's best this round, the server writes the score.
+2. Each tap asks the server "was this the right one?" The button presses in straight away. The clock pauses while that answer is travelling, so a slow connection is not added to the time. When the reply arrives (right or wrong only), the praise or the red X and the −2 seconds play, the same way as the old game.
+3. The server keeps the run in its own memory (a Durable Object, created by the deploy — you do not set one up by hand). It rejects a second answer to the same choice, and a tap on a later question before this one is finished. The score it writes is from that record, not from the phone.
 
-The score record is the same shape as before (`name`, `region`, `round`, `done`, `t`, `key`, `rkey`, `run`, `at`), so the admin page, the leaderboard and prize claims keep working.
-
-Wrong answers still add 2 seconds, and those 2 seconds still eat the 80-second clock, but only when the server checks the run. The on-screen clock is the plain 80 seconds, because the phone does not know which taps were wrong yet.
+The score record is the same shape as before (`name`, `region`, `round`, `done`, `t`, `key`, `rkey`, `run`, `at`), so the admin page, the leaderboard and prize claims keep working. Firestore is touched at the start (the try) and at the end (the score), not on every tap.
 
 ## 1. Practice worker, not the live one
 
@@ -69,17 +67,10 @@ If it ever leaks: Google Cloud → IAM → the `firebase-adminsdk` service accou
 
 Dashboard path: **Workers & Pages → adrush-preview → Settings → Variables and Secrets → Add → Secret**.
 
-Or, from the computer (the commands do not print the values). `RUN_KEY` is typed by you. The others are files or one line.
-
-```bash
-openssl rand -base64 32
-```
-
-Copy that line. It is `RUN_KEY`. Then:
+Or, from the computer (the commands do not print the values):
 
 ```bash
 npx wrangler secret put FIREBASE_SERVICE_ACCOUNT --env preview < ~/Downloads/your-downloaded-key.json
-npx wrangler secret put RUN_KEY --env preview
 npx wrangler secret put TURNSTILE_SECRET_KEY --env preview
 npx wrangler secret put TURNSTILE_SITE_KEY --env preview
 npx wrangler secret put TURNSTILE_HOSTNAMES --env preview
@@ -88,7 +79,6 @@ npx wrangler secret put TURNSTILE_HOSTNAMES --env preview
 | Secret name | What it is |
 | --- | --- |
 | `FIREBASE_SERVICE_ACCOUNT` | The whole JSON file from step 3 |
-| `RUN_KEY` | The line `openssl` printed. Locks the answer token. |
 | `TURNSTILE_SECRET_KEY` | Turnstile secret key |
 | `TURNSTILE_SITE_KEY` | Turnstile site key. It is public, but it is stored as a secret so a later deploy does not wipe it. |
 | `TURNSTILE_HOSTNAMES` | The comma-separated hostnames from step 2 |
@@ -118,8 +108,8 @@ Use a **spare Google account**, not an account that is in the live round. The pr
 On the practice site:
 
 1. Sign in, accept the terms, and press **PLAY**.
-2. In the browser's network panel, open the `start` response. Each question has `q` and `o` only. There is no `ans`, `answer` or `correct` field. The `token` is unreadable on purpose.
-3. Tap through. Taps should feel immediate. "Get ready…" should already be gone, or only flash, because the start call goes out during the countdown.
+2. In the browser's network panel, open the `start` response. Each question has `q`, `o` and maybe `sp`. There is no answer index. A wrong tap's `answer` response has `correct: 0` and does **not** name the right option. A right tap has `correct: 1` and `answer` set to the button they just pressed.
+3. Tap through. The button reacts at once. Praise or the red X follows as soon as the small check returns. On a slow connection the clock sits still during that wait, then jumps only for a wrong answer.
 4. Finish. In Firestore, `scores` / that user's id has `done`, `t`, `key`, `rkey`, `run` and `at`. `players` / that id has `used` at least 1.
 5. Press PLAY eleven times in one round. The eleventh must be refused.
 6. Open `admin.html` on the practice site, sign in as the owner, and load that round. The row should show the same score. (On a non-play day, step the round arrows until the number matches the `round` field on the score. The arrows still follow Tue–Wed and Fri–Sat.)
@@ -148,7 +138,7 @@ Pretend to be `vanzylmartinlouis@gmail.com` with the email marked verified:
 
 ## 8. Go live, in this order
 
-1. Put the **same five secrets** on the live worker `adrush` (no `--env preview`). Use the **real** Turnstile secret, not the test one. `TURNSTILE_HOSTNAMES` must include the live hostname.
+1. Put the **same four secrets** on the live worker `adrush` (no `--env preview`). Use the **real** Turnstile secret, not the test one. `TURNSTILE_HOSTNAMES` must include the live hostname.
 2. Merge the pull request, **or** run `npx wrangler deploy` from this branch. Either one replaces the live site. GitHub deploys `main` on its own, so merging is the live deploy.
 3. As soon as the new site is up, Firebase console → Firestore → Rules → paste `firestore.rules` → **Publish**. Until you publish, an old copy of the page can still write its own score. After you publish, browsers cannot write scores or tries. The live site still can, because it uses the admin key.
 4. Play one real run with the spare account (or watch the first player) and confirm a score appears.
@@ -162,41 +152,40 @@ If you publish the rules **before** the new site is live, the current site canno
 
 All of these are in `worker/game.js` if a real phone on a bad line is being marked unfairly.
 
-- The clock is 80 seconds. Each wrong answer adds 2 seconds. Once that budget is gone, later taps do not count.
-- The server's start-to-finish time is the official time. Up to **5 seconds** of that is given back for the connection (`MAX_GRACE_MS`).
-- The phone's own tap times are used only when they sit inside that window. A phone that claims a much faster run is slowed down to the server clock. A phone that claims to have taken longer than the server saw is rejected.
-- Taps closer together than **120 milliseconds** are rejected (`MIN_TAP_MS`).
-- The whole run must reach the server within **100 seconds** of the start, or it is dropped.
+- The clock is 80 seconds. Each wrong tap adds 2 seconds, on screen, as soon as the server says it was wrong. Once that budget is gone, later taps do not count.
+- The server times the gap from when it handed over the question to when the tap arrives. It gives back the connection part of that gap, up to **3 seconds per tap** (`TAP_GRACE_MS`). A normal or slow mobile connection is not added to the score. Only the part of a delay beyond 3 seconds is.
+- The phone also says how long the player was looking. That number cannot be longer than the server's gap (plus 2 seconds of clock skew), and it cannot be used to pretend a long think was a short one. A tap the server sees as under **50 milliseconds** of real thinking is ignored (`MIN_TAP_MS`) and can be tried again. It does not end the run.
+- The same choice cannot be scored twice. A later question cannot be answered before this one is finished.
 - No new run in the last **3 minutes** of a round. 10 tries. Best run is the one that is stored.
 - More correct answers rank higher. The same number of correct answers, the faster time ranks higher. Same sums as the old site, so old scores still sort correctly.
 
-A rejected run still uses the try. The player can spend another try. They cannot resubmit different answers for the same run.
+The try is used when the run starts. A single rejected tap does not use another try.
 
 ## What a run costs
 
-Prices checked on **1 December 2026**.
+Prices checked on **1 December 2026**. This assumes 1 million runs in a month with no other traffic, so each product's included amount is used once.
 
 - Workers: [developers.cloudflare.com/workers/platform/pricing](https://developers.cloudflare.com/workers/platform/pricing/). Paid plan is $5 a month, then 10 million requests included and $0.30 per million after that. **Static files (the page, the ad, the icons) are free.** Calls the Worker makes onward (Firestore, Turnstile, Google) are not charged as extra Worker requests.
-- Firestore Standard: [cloud.google.com/firestore/pricing](https://cloud.google.com/firestore/pricing/). The default rate shown there is **$0.03 per 100,000 document reads** and **$0.09 per 100,000 document writes**, after a free quota of 50,000 reads and 20,000 writes a day. Open that page and select your database's location. The table is per location.
+- Durable Objects: [developers.cloudflare.com/durable-objects/platform/pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/). On the paid plan: 1 million requests included, then $0.15 per million. 400,000 GB-seconds of duration included, then $12.50 per million GB-seconds. SQLite storage: 25 billion row reads and 50 million row writes included, then $0.001 per million reads and $1 per million writes. The object sleeps between taps, so the thinking time is not billed.
+- Firestore Standard: [cloud.google.com/firestore/pricing](https://cloud.google.com/firestore/pricing/). The default rate shown there is **$0.03 per 100,000 document reads** and **$0.09 per 100,000 document writes**, after a free quota of 50,000 reads and 20,000 writes a day. Open that page and select your database's location.
 
-For **1 million finished runs**, counting the expensive case where every run is a new personal best:
+For **1 million finished runs** where every answer is right (40 checks) and every run is a new personal best:
 
 | | Count | List price |
 | --- | --- | --- |
-| Worker: start + finish | 2 million requests | $0 if you are inside the 10 million included, otherwise about **$0.60** |
-| Worker CPU | a few milliseconds each, about 10 million ms | inside the 30 million ms included |
-| Firestore reads | 3 per run (player at the start, player and score at the end) | **$0.90** |
-| Firestore writes | 3 per run (try, close the run, save the score) | **$2.70** |
+| Worker requests (start, arm, 40 checks) | 42 million | (42 − 10) × $0.30 = **$9.60** |
+| Durable Object requests (same moments) | 42 million | (42 − 1) × $0.15 = **$6.15** |
+| Durable Object duration | about 20 ms of work per check, then it sleeps | **$0** (about 110,000 GB-seconds, inside 400,000) |
+| Durable Object row writes | 42 million | **$0** (inside 50 million) |
+| Firestore | 3 reads + 3 writes per run | **$3.60** |
 
-About **$3.60 of Firestore** plus **$0 to $0.60 of Worker requests**, on top of the $5 plan. A run that is not a personal best skips the score write (3 reads and 2 writes, about $2.70). The question file is cached in the Worker for 10 minutes, so it is not read on every run.
+About **$19.50 per million clean runs**, on top of the $5 plan.
 
-Opening the app also calls `/api/config` (no Firestore). That is one extra Worker request per open, not per question.
+Wrong taps add one Worker request and one Durable Object request each, about **$0.45 per million extra taps**. A run with 15 wrong taps is about 55 checks: Worker about $14, Durable Objects about $8.40, and the row writes go past the 50 million included so storage is about $7. With Firestore that is about **$33**. There is still no Firestore read or write per tap.
 
-The leaderboard is unchanged and is extra: the phone still reads `scores` itself. Those reads are not in the table above.
+A run that is not a personal best skips the score write (about $0.90 less of Firestore). The question file is cached for 10 minutes. Opening the app also calls `/api/config`. The leaderboard still reads `scores` from the phone, and those reads are not in the table.
 
-The free Firestore quota is about **6,000 finished runs a day** (the write limit runs out first). A million runs is past that, so the prices above are the right planning numbers.
-
-Workers Logs include 20 million events a month on the paid plan. This Worker writes one log line per start and one per finish. The pricing page also says log prices move to Observability pricing on 1 December 2026, so check the dashboard before you rely on the old $0.60 per extra million. If the logs get expensive, lower `head_sampling_rate` in `wrangler.jsonc`.
+Workers Logs include 20 million events a month on the paid plan. This Worker logs the start and the finish, not every tap. The pricing page says log prices move to Observability pricing on 1 December 2026, so check the dashboard before you rely on the old rate. If the logs get expensive, lower `head_sampling_rate` in `wrangler.jsonc`.
 
 ## Phone numbers later
 

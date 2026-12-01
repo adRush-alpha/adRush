@@ -17,6 +17,12 @@
   "vars": {
     "FIREBASE_PROJECT_ID": "adrush-825e9"
   },
+  "durable_objects": {
+    "bindings": [{ "name": "RUNS", "class_name": "RunRoom" }]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RunRoom"] }
+  ],
   "env": {
     "preview": {
       "name": "adrush-preview",
@@ -34,6 +40,12 @@
       },
       // Any day is a play day, so the game can be tried on a Sunday.
       // Never set SCHEDULE on the live worker.
+      "durable_objects": {
+        "bindings": [{ "name": "RUNS", "class_name": "RunRoom" }]
+      },
+      "migrations": [
+        { "tag": "v1", "new_sqlite_classes": ["RunRoom"] }
+      ],
       "vars": {
         "FIREBASE_PROJECT_ID": "adrush-825e9",
         "SCHEDULE": "open"
