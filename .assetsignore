@@ -6,6 +6,7 @@ test
 firestore.rules
 SETUP.md
 QUESTIONS.md
+SPONSOR.md
 questions.example.json
 wrangler.jsonc
 package.json

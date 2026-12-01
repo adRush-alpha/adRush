@@ -95,7 +95,7 @@ function optionsFor(row, rand) {
   return { q, o, a: o.indexOf(answer) };
 }
 
-// 37 general questions plus the 3 sponsor questions, fixed slots: 1st, 20th, 40th.
+// 37 general questions plus the 3 sponsor questions, fixed slots: 1st, 4th, 8th.
 export function buildRun(bank, rand) {
   if (!bank || !Array.isArray(bank.b) || bank.b.length < 37) {
     throw Object.assign(new Error('Need at least 37 questions in b'), { code: 'questions' });
@@ -107,8 +107,8 @@ export function buildRun(bank, rand) {
   const items = picked.map((i) => ({ ...optionsFor(bank.b[i], rand), sponsor: 0 }));
   const sponsor = [0, 1, 2].map((i) => ({ ...optionsFor(bank.s[i], rand), sponsor: 1 }));
   items.splice(0, 0, sponsor[0]);
-  items.splice(19, 0, sponsor[1]);
-  items.push(sponsor[2]);
+  items.splice(3, 0, sponsor[1]);
+  items.splice(7, 0, sponsor[2]);
   return {
     qs: items.map((it) => ({ q: it.q, o: it.o })),
     ans: items.map((it) => it.a),

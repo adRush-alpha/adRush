@@ -30,7 +30,7 @@ Leave `bank` / `current` where it is until `SETUP.md` says to remove it. The cur
 
 `b` is the general questions. You need **at least 37**. Each run picks 37 of them at random.
 
-`s` is the three sponsor questions. You need **exactly these three roles**, in this order: they are always question 1, question 20 and question 40.
+`s` is the three sponsor questions. You need **exactly three**, in this order: question 1, question 4, and question 8 of every run. See `SPONSOR.md`.
 
 Each question is three pieces: the words, the right answer, and the wrong answers.
 

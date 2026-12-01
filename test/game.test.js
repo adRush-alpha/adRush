@@ -58,8 +58,10 @@ test('a run is 40 shuffled questions and the answer is not labelled', () => {
   const run = buildRun(bank(), rand);
   assert.equal(run.qs.length, 40);
   assert.equal(run.qs[0].q, 'S0?');
-  assert.equal(run.qs[19].q, 'S1?');
-  assert.equal(run.qs[39].q, 'S2?');
+  assert.equal(run.qs[3].q, 'S1?');
+  assert.equal(run.qs[7].q, 'S2?');
+  assert.equal(run.qs[1].q.startsWith('B'), true);
+  assert.equal(run.qs[39].q.startsWith('B'), true);
   run.qs.forEach((q, i) => {
     assert.deepEqual(Object.keys(q).sort(), ['o', 'q']);
     const answer = q.q.startsWith('S') ? 'Red' : 'Yes';
@@ -158,9 +160,10 @@ test('the phone payload has questions and no answer index', () => {
   });
   const qs = publicQuestions(run);
   assert.equal(qs[0].sp, 0);
-  assert.equal(qs[19].sp, 1);
-  assert.equal(qs[39].sp, 2);
+  assert.equal(qs[3].sp, 1);
+  assert.equal(qs[7].sp, 2);
   assert.equal(qs[1].sp, null);
+  assert.equal(qs[19].sp, null);
   assert.equal(JSON.stringify(qs).includes('"ans"'), false);
 });
 

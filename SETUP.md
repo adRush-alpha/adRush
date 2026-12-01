@@ -93,6 +93,8 @@ Firebase console → **Authentication → Settings → Authorized domains** → 
 
 Follow `QUESTIONS.md`. Short version: copy the `data` string from `bank` / `current` into a new document `answers` / `current`. Do **not** delete `bank` yet. The current live site still needs it.
 
+The three sponsor questions are the `s` list in that same document. In every run they are questions 1, 4 and 8, in that order. The loading-screen name, the line under the logo, and the logo file are `sponsor.json` plus `sponsor-logo.svg` (or `.png` / `.webp`). The full swap is in `SPONSOR.md`.
+
 For a first practice click-through you can paste `questions.example.json` instead. Those questions are fake. Replace them with the real ad before a real round.
 
 A change can take up to 10 minutes to show up.
