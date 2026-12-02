@@ -1,0 +1,103 @@
+rules_version = '2';
+// Browser rules for adRush. Paste this into the Firebase console when the new
+// site is live. Do not paste it before that, or the current site cannot save.
+// The Worker uses the Firebase admin key, which skips these rules, and is the
+// only thing that may write scores and try counts.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'vanzylmartinlouis@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+    function me(u) { return request.auth != null && request.auth.uid == u; }
+
+    // Answer key. Players cannot read it. The owner can, from the admin account.
+    match /answers/{x} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    // Old location of the questions. Locked so a forgotten copy cannot leak answers.
+    match /bank/{x} {
+      allow read, write: if false;
+    }
+    // Not used. Locked so a client cannot stash an answer key here.
+    match /runs/{x} {
+      allow read, write: if false;
+    }
+
+    // Try count. The player can read their own. Only the Worker writes it.
+    match /players/{u} {
+      allow read: if me(u) || isAdmin();
+      allow write: if false;
+    }
+
+    // Leaderboard. Any signed-in player can read scores. Nobody can write them
+    // from the browser. Display name, score and time only — no phone or email.
+    match /scores/{u} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
+    match /consents/{u} {
+      allow read: if isAdmin();
+      allow create, update: if me(u) && validConsent();
+      function validConsent() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['terms', 'minor', 'at'])
+          && d.terms is string && d.terms.size() > 0 && d.terms.size() <= 10
+          && d.minor is bool
+          && d.at == request.time;
+      }
+    }
+
+    match /contacts/{u} {
+      allow read: if isAdmin();
+      allow create, update: if me(u) && validContact();
+      function validContact() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['contact', 'name', 'at'])
+          && d.contact is string && d.contact.size() <= 120
+          && d.name is string && d.name.size() <= 24
+          && d.at == request.time;
+      }
+    }
+
+    match /pushTokens/{u} {
+      allow read: if isAdmin();
+      allow create, update: if me(u) && validPush();
+      function validPush() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['token', 'region', 'at'])
+          && d.token is string && d.token.size() > 0 && d.token.size() <= 4096
+          && d.region == 'AF'
+          && d.at == request.time;
+      }
+    }
+
+    // Same claim flow as before: one new claim per player per round, no edits.
+    match /claims/{id} {
+      allow read: if isAdmin();
+      allow create: if request.auth != null
+        && id.matches(request.auth.uid + '_[0-9]+')
+        && validClaim();
+      allow update, delete: if false;
+      function validClaim() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['round', 'name', 'idno', 'cell', 'email', 'bank', 'acc', 'sig', 'consent', 'mkt', 'at'])
+          && d.round is int && d.round > 0 && d.round < 100000
+          && d.name is string && d.name.size() >= 3 && d.name.size() <= 60
+          && d.idno is string && d.idno.size() <= 20
+          && d.cell is string && d.cell.size() <= 16
+          && d.email is string && d.email.size() <= 100
+          && d.bank is string && d.bank.size() <= 40
+          && d.acc is string && d.acc.size() <= 16
+          && d.sig is string && d.sig.size() <= 60
+          && d.consent is string && d.consent.size() > 0 && d.consent.size() <= 10
+          && d.mkt is bool
+          && d.at == request.time;
+      }
+    }
+  }
+}
