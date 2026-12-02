@@ -1,0 +1,28 @@
+name: Ad size
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  ad-size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Root mp4 files must stay under 2.5 MB
+        run: |
+          set -eu
+          if [ ! -f ad.mp4 ]; then
+            echo "ad.mp4 is missing"
+            exit 1
+          fi
+          status=0
+          for f in ./*.mp4; do
+            bytes=$(stat -c%s "$f")
+            echo "$f is $bytes bytes"
+            if [ "$bytes" -ge 2500000 ]; then
+              echo "$f is 2,500,000 bytes or more"
+              status=1
+            fi
+          done
+          exit "$status"
