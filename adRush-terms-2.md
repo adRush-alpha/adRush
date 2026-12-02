@@ -1,6 +1,6 @@
 # adRush Terms & Conditions
 
-**Version 7**
+**Version 8**
 
 ## 1. About these terms
 
@@ -12,7 +12,7 @@ You must be 18 or older to play. Players under 18 may not play, and a parent or 
 
 ## 3. How the Game works
 
-The Game is free to enter. No purchase is necessary. It is a game of skill: you watch a short ad, then answer 40 questions about it as fast as you can. Each wrong tap adds a 2-second penalty. Players are ranked by most correct answers, then fastest time, then the next-best run, then the earliest server timestamp. There are two rounds a week, and each round gives you 10 free tries. Sharing the Game does not give extra tries. Only your best run in a round counts. A round ends at the time shown in the app and no new runs can start in its last few minutes. Results are checked by an independent accountant, registered auditor, attorney or advocate, whose name is available on request at admin@adrush.co.za, before prizes are paid. We keep competition records for at least three years.
+The Game is free to enter. Standard data charges apply (about 2.5 MB per play). No purchase is necessary. It is a game of skill: you watch a short ad, then answer 40 questions about it as fast as you can. Each wrong tap adds a 2-second penalty. Players are ranked by most correct answers, then fastest time, then the next-best run, then the earliest server timestamp. There are two rounds a week, and each round gives you 10 tries. Sharing the Game does not give extra tries. Only your best run in a round counts. A round ends at the time shown in the app and no new runs can start in its last few minutes. Results are checked by an independent accountant, registered auditor, attorney or advocate, whose name is available on request at admin@adrush.co.za, before prizes are paid. We keep competition records for at least three years.
 
 ## 4. South Africa only
 
@@ -32,7 +32,7 @@ Our decisions on scores, rankings, eligibility, cheating, disqualification and p
 
 ## 8. Technical problems
 
-We do not promise that the Game will always be available or error-free. We are not responsible for problems with your device, network or data costs. If there is a technical fault, fraud, or an event beyond our control, we may correct results, restart, or cancel a round, and our decision will be final.
+We do not promise that the Game will always be available or error-free. Entry is free apart from your own standard data costs, about 2.5 MB per play. We keep each ad at about 2.5 MB or less to keep these costs low. We are not responsible for problems with your device or network. If there is a technical fault, fraud, or an event beyond our control, we may correct results, restart, or cancel a round, and our decision will be final.
 
 ## 9. Sponsors and ads
 
@@ -44,7 +44,7 @@ We collect your display name, your region, the email address, name and profile p
 
 ## 11. Our liability
 
-To the extent the law allows, you play at your own risk, and we are not responsible for indirect or consequential loss. Because the Game is free, our total liability to you for any claim is limited to the value of the prize you won in the round concerned. Nothing in these Terms excludes liability that cannot be excluded by law, including for fraud or gross negligence.
+To the extent the law allows, you play at your own risk, and we are not responsible for indirect or consequential loss. Because the Game is free to enter (standard data charges apply, about 2.5 MB per play), our total liability to you for any claim is limited to the value of the prize you won in the round concerned. Nothing in these Terms excludes liability that cannot be excluded by law, including for fraud or gross negligence.
 
 ## 12. Suspension and ending
 
