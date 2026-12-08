@@ -23,6 +23,8 @@ import {
   applyTap, better, buildRun, canStart, closeRun, newRun, parseBank,
   publicQuestions, roundKey, roundState, scoreKey, TRIES
 } from './game.js';
+import { handleClaim, lookupEligibility, purgeDue } from './claim.js';
+import { claimDays, hmacHex, parsePrizes, redactLog, scoreEligibility } from './claim-logic.js';
 
 const MSG = {
   auth: 'Please sign in again.',
@@ -54,15 +56,15 @@ let accountCache = null;
 let certCache = { at: 0, keys: new Map() };
 
 function log(event, fields) {
-  console.log(JSON.stringify({ event, ...fields }));
+  console.log(JSON.stringify(redactLog({ event, ...(fields || {}) })));
 }
 
 function logErr(event, err) {
-  console.error(JSON.stringify({
+  console.error(JSON.stringify(redactLog({
     event,
     code: err && err.code || '',
     message: err && err.message ? err.message : String(err)
-  }));
+  })));
 }
 
 function json(data, status) {
@@ -245,6 +247,56 @@ async function googleAccess(env) {
   return data.access_token;
 }
 
+let identityToken = null;
+async function identityAccess(env) {
+  const now = Date.now();
+  if (identityToken && identityToken.exp > now + 60000) return identityToken.access;
+  const sa = account(env);
+  const iat = Math.floor(now / 1000);
+  const jwt = await signJwt(env, {
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/identitytoolkit',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat,
+    exp: iat + 3600
+  });
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    signal: AbortSignal.timeout(10000),
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: jwt
+    })
+  });
+  if (!response.ok) throw fail('server', 502);
+  const data = await response.json();
+  if (!data.access_token) throw fail('server', 502);
+  identityToken = { access: data.access_token, exp: now + Math.max(60, (data.expires_in || 3600) - 120) * 1000 };
+  return data.access_token;
+}
+
+async function lookupAuthEmail(env, uid) {
+  try {
+    if (!uid || !/^[A-Za-z0-9]{1,128}$/.test(uid)) return '';
+    const token = await identityAccess(env);
+    const response = await fetch('https://identitytoolkit.googleapis.com/v1/projects/' + projectOf(env) + '/accounts:lookup', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({ localId: [uid] })
+    });
+    if (!response.ok) return '';
+    const data = await response.json();
+    const found = data.users && data.users[0];
+    if (!found || found.emailVerified === false || typeof found.email !== 'string') return '';
+    return found.email;
+  } catch (e) {
+    log('claim_email_lookup', { ok: 0 });
+    return '';
+  }
+}
+
 async function firebaseCert(kid) {
   const now = Date.now();
   if (!certCache.keys.has(kid) || now - certCache.at > 3600000) {
@@ -297,8 +349,8 @@ async function verifyUser(env, request) {
   if (!payload.exp || payload.exp < now - 30) throw fail('auth');
   if (payload.iat && payload.iat > now + 300) throw fail('auth');
   if (!payload.sub || !/^[A-Za-z0-9]{1,128}$/.test(payload.sub)) throw fail('auth');
-  const provider = payload.firebase && payload.firebase.sign_in_provider;
-  if (provider !== 'google.com') throw fail('auth');
+  const firebase = payload.firebase || {};
+  if (firebase.sign_in_provider !== 'google.com') throw fail('auth');
   const key = await firebaseCert(headerJson.kid);
   const ok = await crypto.subtle.verify(
     { name: 'RSASSA-PKCS1-v1_5' },
@@ -307,7 +359,12 @@ async function verifyUser(env, request) {
     new TextEncoder().encode(parts[0] + '.' + parts[1])
   );
   if (!ok) throw fail('auth');
-  return { uid: payload.sub };
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : '',
+    emailVerified: payload.email_verified === true,
+    mfa: firebase.sign_in_second_factor === 'totp'
+  };
 }
 
 async function checkTurnstile(env, token, ip) {
@@ -366,7 +423,7 @@ async function commit(env, writes) {
       const timeFields = write.timeFields || [];
       const out = {
         update: { name: root + '/' + write.path, fields: encodeFields(write.fields) },
-        updateMask: { fieldPaths: Object.keys(write.fields).concat(timeFields) },
+        updateMask: { fieldPaths: Object.keys(write.fields).concat(timeFields).concat(write.deleteFields || []) },
         currentDocument: write.updateTime ? { updateTime: write.updateTime } : { exists: false }
       };
       if (timeFields.length) {
@@ -379,6 +436,60 @@ async function commit(env, writes) {
     })
   };
   return fsFetch(env, ':commit', { method: 'POST', body: JSON.stringify(body) });
+}
+
+function docsFromQuery(payload) {
+  return (Array.isArray(payload) ? payload : []).filter((row) => row.document).map((row) => {
+    const name = row.document.name || '';
+    const id = name.split('/').pop();
+    return {
+      id,
+      path: name.split('/documents/')[1] || id,
+      data: decodeFields(row.document.fields || {}),
+      updateTime: row.document.updateTime || null
+    };
+  });
+}
+
+async function queryScores(env, round, lim) {
+  const lo = round * 100000000;
+  const hi = lo + 100000000;
+  const response = await fsFetch(env, ':runQuery', {
+    method: 'POST',
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'scores' }],
+        where: {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              { fieldFilter: { field: { fieldPath: 'rkey' }, op: 'GREATER_THAN_OR_EQUAL', value: { integerValue: String(lo) } } },
+              { fieldFilter: { field: { fieldPath: 'rkey' }, op: 'LESS_THAN', value: { integerValue: String(hi) } } }
+            ]
+          }
+        },
+        orderBy: [{ field: { fieldPath: 'rkey' }, direction: 'DESCENDING' }],
+        limit: lim || 100
+      }
+    })
+  });
+  if (!response.ok) throw fail('server', 502);
+  return docsFromQuery(await response.json());
+}
+
+async function queryDocs(env, collectionId, lim) {
+  if (!/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(collectionId)) throw fail('bad');
+  const response = await fsFetch(env, ':runQuery', {
+    method: 'POST',
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        limit: lim || 50
+      }
+    })
+  });
+  if (!response.ok) throw fail('server', 502);
+  return docsFromQuery(await response.json());
 }
 
 function kept(player, key, fallback) {
@@ -470,7 +581,7 @@ function storedResult(player) {
   }, player.data.lastSaved === 1, used, null);
 }
 
-async function spendTry(env, uid, name, round) {
+async function spendTry(env, uid, name, round, eligible, emailHmac) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const player = await getDoc(env, 'players/' + uid);
     const same = player.exists && player.data.round === round && player.data.region === 'AF';
@@ -495,7 +606,9 @@ async function spendTry(env, uid, name, round) {
         lastWrong: kept(player, 'lastWrong', 0),
         lastSaved: kept(player, 'lastSaved', 0),
         lastTimed: kept(player, 'lastTimed', 0),
-        lastCode: kept(player, 'lastCode', '')
+        lastCode: kept(player, 'lastCode', ''),
+        eligible: eligible === false ? 0 : 1,
+        emailHmac: emailHmac || (typeof player.data.emailHmac === 'string' ? player.data.emailHmac : '')
       }
     }]);
     if (response.ok) return { used, nonce };
@@ -516,7 +629,9 @@ function config(env) {
     end: state.end || 0,
     next: state.next || 0,
     msg: state.msg || '',
-    daily: daily ? 1 : 0
+    daily: daily ? 1 : 0,
+    prizes: parsePrizes(env.PRIZE_TABLE),
+    claimWindowDays: claimDays(env)
   });
 }
 
@@ -536,7 +651,7 @@ async function roomCall(env, runId, body) {
   return data;
 }
 
-async function persistScore(env, uid, runId, result) {
+async function persistScore(env, uid, runId, result, user) {
   if (!result || !Number.isInteger(result.done)) throw fail('server', 502);
   for (let attempt = 0; attempt < 5; attempt++) {
     const player = await getDoc(env, 'players/' + uid);
@@ -574,11 +689,19 @@ async function persistScore(env, uid, runId, result) {
         lastCode: 'ok'
       }
     }];
+    let stamp = { fields: {}, deleteFields: [] };
+    try {
+      const elig = await lookupEligibility(env, user || { uid }, result.round, env.SCHEDULE === 'open', { getDoc });
+      stamp = scoreEligibility(elig.eligible !== false, score.exists && score.data.eligible === false);
+    } catch (e) {
+      log('claim_lookup', { ok: 0 });
+    }
     if (save) {
       writes.push({
         path: 'scores/' + uid,
         updateTime: score.updateTime,
         timeFields: ['at'],
+        deleteFields: stamp.deleteFields,
         fields: {
           name: writes[0].fields.name,
           region: 'AF',
@@ -587,7 +710,8 @@ async function persistScore(env, uid, runId, result) {
           t,
           key,
           rkey: roundKey(result.round, done, t),
-          run: result.used
+          run: result.used,
+          ...stamp.fields
         }
       });
     }
@@ -632,7 +756,21 @@ async function start(request, env, ctx) {
     crypto.getRandomValues(buf);
     return buf[0] / 4294967296;
   });
-  const spent = await spendTry(env, user.uid, name, gate.state.id);
+  let eligibility = { eligible: true, untilLabel: '' };
+  try {
+    eligibility = await lookupEligibility(env, user, gate.state.id, env.SCHEDULE === 'open', { getDoc });
+  } catch (e) {
+    log('claim_lookup', { ok: 0 });
+  }
+  let emailHmac = '';
+  if (user.email && user.emailVerified && typeof env.CLAIM_ID_PEPPER === 'string' && env.CLAIM_ID_PEPPER.length >= 16) {
+    try {
+      emailHmac = await hmacHex(env.CLAIM_ID_PEPPER, 'email:' + user.email.trim().toLowerCase());
+    } catch (e) {
+      emailHmac = '';
+    }
+  }
+  const spent = await spendTry(env, user.uid, name, gate.state.id, eligibility.eligible !== false, emailHmac);
   await roomCall(env, spent.nonce, {
     op: 'begin',
     uid: user.uid,
@@ -651,7 +789,9 @@ async function start(request, env, ctx) {
     round: gate.state.id,
     quizMs: 80000,
     rem: 80000,
-    qs: publicQuestions(built)
+    qs: publicQuestions(built),
+    eligible: eligibility.eligible === false ? 0 : 1,
+    until: eligibility.untilLabel || ''
   });
 }
 
@@ -674,7 +814,7 @@ async function answer(request, env) {
     now: Date.now()
   });
   let extra = {};
-  if (data.over) extra = await persistScore(env, user.uid, body.runId, data);
+  if (data.over) extra = await persistScore(env, user.uid, body.runId, data, user);
   return json(tapBody(data, extra));
 }
 
@@ -682,8 +822,12 @@ async function finish(request, env) {
   const body = await readJson(request);
   const user = await verifyUser(env, request);
   const data = await roomCall(env, body.runId, { op: 'close', uid: user.uid, now: Date.now() });
-  return json(await persistScore(env, user.uid, body.runId, data));
+  return json(await persistScore(env, user.uid, body.runId, data, user));
 }
+
+const claimDeps = () => ({
+  verifyUser, getDoc, commit, queryScores, queryDocs, lookupEmail: lookupAuthEmail, log, logErr
+});
 
 export default {
   async fetch(request, env, ctx) {
@@ -692,6 +836,9 @@ export default {
       try {
         if (request.method === 'GET' && url.pathname === '/api/health') return json({ ok: true });
         if (request.method === 'GET' && url.pathname === '/api/config') return config(env);
+        if (url.pathname === '/api/eligibility' || url.pathname.startsWith('/api/claim/')) {
+          return await handleClaim(request, env, ctx, claimDeps());
+        }
         if (request.method === 'POST' && url.pathname === '/api/run/start') return await start(request, env, ctx);
         if (request.method === 'POST' && url.pathname === '/api/run/arm') return await arm(request, env);
         if (request.method === 'POST' && url.pathname === '/api/run/answer') return await answer(request, env);
@@ -707,6 +854,15 @@ export default {
     }
     if (!env || !env.ASSETS) return new Response('Not found', { status: 404 });
     return env.ASSETS.fetch(request);
+  },
+  async scheduled(event, env, ctx) {
+    if (env.CLAIM_AUTO_DELETE !== '1') {
+      log('claim_purge', { auto: 0 });
+      return;
+    }
+    const run = purgeDue(env, claimDeps(), 'cron').catch((err) => logErr('claim_purge', err));
+    if (ctx && ctx.waitUntil) ctx.waitUntil(run);
+    else await run;
   }
 };
 

@@ -15,8 +15,18 @@
     "run_worker_first": ["/api/*"]
   },
   "vars": {
-    "FIREBASE_PROJECT_ID": "adrush-825e9"
+    "FIREBASE_PROJECT_ID": "adrush-825e9",
+    "PRIZE_TABLE": "50,20,10",
+    "CLAIM_WINDOW_DAYS": "7",
+    "CLAIM_FIRST_ROUND": "20795",
+    "OWNER_EMAIL": "vanzylmartinlouis@gmail.com"
   },
+  "triggers": {
+    "crons": ["0 4 * * 1"]
+  },
+  "r2_buckets": [
+    { "binding": "CLAIM_FILES", "bucket_name": "adrush-claims" }
+  ],
   "durable_objects": {
     "bindings": [{ "name": "RUNS", "class_name": "RunRoom" }]
   },
@@ -48,8 +58,18 @@
       ],
       "vars": {
         "FIREBASE_PROJECT_ID": "adrush-825e9",
-        "SCHEDULE": "open"
-      }
+        "SCHEDULE": "open",
+        "PRIZE_TABLE": "50,20,10",
+        "CLAIM_WINDOW_DAYS": "7",
+        "CLAIM_FIRST_ROUND": "0",
+        "OWNER_EMAIL": "vanzylmartinlouis@gmail.com"
+      },
+      "triggers": {
+        "crons": ["0 4 * * 1"]
+      },
+      "r2_buckets": [
+        { "binding": "CLAIM_FILES", "bucket_name": "adrush-claims-preview" }
+      ]
     }
   }
 }

@@ -188,5 +188,6 @@ test('the player page still praises a streak and does not write scores itself', 
   assert.equal(html.includes('.opt.bad'), true);
   assert.equal(html.includes("doc(db,'scores'"), true);
   assert.equal(html.includes('setDoc(doc(db,\'scores\''), false);
-  assert.equal(html.includes('setDoc(doc(db,\'claims\''), true);
+  assert.equal(html.includes('setDoc(doc(db,\'claims\''), false);
+  assert.equal(html.includes('/api/claim/submit'), true);
 });
