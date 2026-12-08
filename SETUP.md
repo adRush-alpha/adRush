@@ -130,7 +130,7 @@ Pretend to be a normal signed-in player:
 - Read `bank/current` → **Deny**
 - Read `scores/{someone}` → **Allow** (the leaderboard)
 - Create `consents/{their uid}` with `terms` (a short string), `minor` (false) and `at` set to the request time → **Allow**
-- Create `claims/{their uid}_12345` with the same fields the claim form sends (`round`, `name`, `idno`, `cell`, `email`, `bank`, `acc`, `sig`, `consent`, `mkt`, and `at` set to the request time) → **Allow**
+- Create `claims/{their uid}_12345` → **Deny**. Browsers no longer write claims. The same Deny applies to `winners`, `winMonth`, `claimLog`, `claimLink`, `claimDue`, and the `preview…` copies of those collections.
 
 `at` has to be the request time, which is what the app sends. A hand-typed date will be denied even when the rule is right.
 
@@ -199,6 +199,66 @@ To add "one phone number = one player" later:
 2. Set `PHONE` to `true` in `index.html`.
 3. In `worker/index.js`, the sign-in check only allows `google.com`. Also allow `phone`, and read `phone_number` from the Firebase token.
 4. In the same start transaction, write a document `phones/{the number}` so a second account cannot take a number that is already used.
+
+## Winner claims (do this before you merge the claim pull request)
+
+The claim screen cannot go live on the old site by itself. It needs the server-scoring Worker from pull request 1. Merge that one first, after the steps above, then merge the claim pull request. Do not merge the claim pull request into `main` while pull request 1 is still open, or GitHub will not have a clean base.
+
+Round **20795** (Tue 8 Dec to Thu 10 Dec 2026, closing 00:00 South African time on Thursday) is included. Its winners can claim for **7 days** after that close, until 00:00 on Thu 17 Dec, even after the Friday round has started. `CLAIM_WINDOW_DAYS` is `7`. Change that number in `wrangler.jsonc` if you and Legal settle a different window.
+
+Nothing here sends an email. You still write to the winners yourself. Do not put a real ID or a real bank letter on the practice site. Use a file that says TEST.
+
+### A. Create two private buckets
+
+In the Cloudflare dashboard: **R2 → Create bucket**.
+
+1. Name: `adrush-claims`. Location: **Western Europe (WEUR)**. Leave public access off. Do not turn on the r2.dev website.
+2. Name: `adrush-claims-preview`. Same location. Same privacy. This one is only for the practice worker.
+
+The game site and Firestore do not store the files. Losing the encryption key below means the files cannot be read. Write the key down in your password manager before you continue.
+
+### B. Create two secrets
+
+On your computer:
+
+```bash
+openssl rand -base64 32
+openssl rand -base64 32
+```
+
+The first value is `CLAIM_DATA_KEY` (file encryption). The second is `CLAIM_ID_PEPPER` (the HMAC key for ID numbers). They are different keys. Store both offline. Do not put them in GitHub, in Firestore, or in a chat.
+
+```bash
+npx wrangler secret put CLAIM_DATA_KEY --env preview
+npx wrangler secret put CLAIM_ID_PEPPER --env preview
+npx wrangler secret put PAYOUT_ROLE_EMAIL --env preview
+```
+
+`PAYOUT_ROLE_EMAIL` is the Google address of the person who may open the files with you. Until you name someone, leave this unset and only your owner login can open files. Repeat the three commands **without** `--env preview` before the live deploy.
+
+`PRIZE_TABLE` is already `50,20,10` (1st, 2nd, 3rd). The home-screen prize art is a separate change. This table is the one the winner list uses.
+
+### C. Turn on an authenticator app
+
+Firebase console → **Authentication → Sign-in method → Multi-factor authentication** (or Identity Platform, if Firebase sends you there). Enrol **TOTP** (an authenticator app, not SMS) for your owner Google account and for the payout-role account.
+
+If Firebase asks you to upgrade the project before it will turn this on, that upgrade is the Blaze plan. The rest of this feature does not need Blaze. File links stay closed until the token shows the authenticator step. Google’s own 2-step verification is not enough.
+
+### D. Publish the rules after the new site is up
+
+Paste `firestore.rules` only after this Worker is the live site, same as in step 8 above. A player must not be able to create a claim, and must not be able to read `winners`, `winMonth`, or `claimLog`.
+
+### E. Rehearse, then go live
+
+1. `npx wrangler deploy --env preview` from **this** branch.
+2. Sign in with a spare Google account. Do not use a real ID. Upload two files whose names or contents say TEST.
+3. On the admin page, sign in with the authenticator app, open each file, and confirm the page does not offer a spreadsheet of full ID numbers.
+4. The practice worker writes to the **same** Firestore project as the live game. A practice winner is stored under `previewWinners` and `previewWinMonth`, not the live winner list. Still use a spare account.
+5. When you are ready for Friday: create the live bucket if you have not, set the three live secrets, merge pull request 1, then merge this pull request (or deploy from this branch once pull request 1 is on `main`). Publish the rules. Do not run a plain `wrangler deploy` from `main` before the buckets exist, or the deploy will fail.
+
+After a round closes, the Worker builds the official top 3 a few minutes later, the first time someone signed in opens the app. You can also open admin and press **Official prize claims**. Players who already won in that South African calendar month are skipped and the prize moves down. They see “not prize-eligible” before they play, and on the leaderboard, until the 1st of the next month.
+
+Files are deleted 30 days after payout. If you later record certification, the 30 days start again from the later of those two dates. Press **Delete files that are due** on the admin page, or set the secret `CLAIM_AUTO_DELETE` to `1` if you want the Monday job to delete them without that click. Encrypted ID numbers are not deleted on that clock.
 
 ## If you need to correct a score
 
