@@ -15,13 +15,15 @@ Do this before the round opens. Players who already have the page open may need 
 {
   "name": "Sponsor name",
   "line": "Short line under the logo",
-  "logo": "sponsor-logo.svg"
+  "logo": "sponsor-logo.svg",
+  "adSizeMB": 2.5
 }
 ```
 
 - `name` is the sponsor’s name. It is the image’s alt text, and the plain words shown if the picture fails to load.
 - `line` is the sentence under the logo. This round uses “Our first Rush”.
 - `logo` must be exactly one of `sponsor-logo.svg`, `sponsor-logo.png`, or `sponsor-logo.webp`.
+- `adSizeMB` is the ad’s size in megabytes, rounded up. This file is 2,401,058 bytes, so use `2.5` (about 2.5 MB).
 
 The loading screen shows the picture in its own colours. Do not recolour it in the page. If the file is missing or broken, the sponsor’s name appears as ordinary text.
 
@@ -37,12 +39,12 @@ Use the sponsor’s real logo, not a recolour of it.
 
 ## The ad file
 
-Replace `ad.mp4`. Keep it at **5 MB or less**.
+Replace `ad.mp4`. Keep it at **about 2.5 MB**.
 
 - Video: H.264. Audio: AAC.
 - Turn on fast start so the phone can begin playing before the whole file has downloaded. With ffmpeg: `-movflags +faststart`.
 - 30 seconds, same as the game expects.
-- Bitrate: the whole file (picture and sound together) has to fit in 5 MB. Bits per second, as a ceiling, is `(5 × 1024 × 1024 × 8) / seconds`. For a 30-second ad that is about **1.4 megabits per second**. Aim a little under that so the file stays under 5 MB after the audio is included.
+- Bitrate: the whole file (picture and sound together) has to fit in about 2.5 MB. Bits per second, as a ceiling, is `(2.5 × 1024 × 1024 × 8) / seconds`. For a 30-second ad that is about **0.7 megabits per second**. Aim a little under that so the file stays about 2.5 MB after the audio is included.
 
 ## Sponsor questions
 
