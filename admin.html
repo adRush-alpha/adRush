@@ -29,15 +29,17 @@ const cfg={apiKey:"AIzaSyDlQddOV0Pr8llE3Rg6aX9vzCWw2XvFvFQ",authDomain:"adrush-8
 const OWNER='vanzylmartinlouis@gmail.com',DAY=864e5,OFF=72e5,CO='ADARENA',REG='2026/909995/07';
 const app=initializeApp(cfg,'admin'),auth=getAuth(app),db=getFirestore(app);
 const $=i=>document.getElementById(i),esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])),fm=n=>'R'+Math.round(n).toLocaleString('en-ZA');
-let S={user:null,round:null,n:13,prz:[2000,1000,500,250],rows:[],total:0,msg:'',busy:0,loaded:0};
+let S={user:null,round:null,n:3,prz:[50,20,10],rows:[],total:0,msg:'',busy:0,loaded:0};
 try{Object.assign(S,JSON.parse(localStorage.getItem('adrush-admin')||'{}'))}catch(e){}
+if(Array.isArray(S.prz)&&S.prz.join()==='2000,1000,500,250'){S.n=3;S.prz=[50,20,10]}
 const sv=()=>{try{localStorage.setItem('adrush-admin',JSON.stringify({n:S.n,prz:S.prz}))}catch(e){}};
+if(S.n===3&&S.prz.join()==='50,20,10')sv();
 function lastRound(){const di=Math.floor((Date.now()+OFF)/DAY),dw=(di+4)%7;let id=null;if(dw==2||dw==3)id=di-(dw-2);else if(dw==5||dw==6)id=di-(dw-5);
 if(id!==null)return(id+4)%7==2?id-4:id-3;return dw==1?di-3:di-2}
 const nxt=r=>(r+4)%7==2?r+3:r+4,prv=r=>(r+4)%7==2?r-4:r-3;
 const dd=(d,o)=>new Date(d).toLocaleDateString('en-ZA',Object.assign({weekday:'short',day:'numeric',month:'short',year:'numeric',timeZone:'UTC'},o||{}));
 const rl=r=>dd(r*DAY)+' to '+dd((r+1)*DAY),rc=r=>'closed 00:00 on '+dd((r+2)*DAY)+' (SA time)';
-const prize=k=>k==1?S.prz[0]:k==2?S.prz[1]:k==3?S.prz[2]:S.prz[3];
+const prize=k=>k>=1&&k<=3?S.prz[k-1]||0:0;
 const score=r=>r.done>=40?'40/40 ('+((80000-r.t)/1000).toFixed(3)+'s left)':r.done+'/40 in '+(r.t/1000).toFixed(1)+'s';
 const at=x=>x&&x.toDate?x.toDate().toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'}):'';
 const last4=v=>{const s=String(v||'').replace(/\s/g,'');return s.length>4?s.slice(-4):s};
@@ -70,12 +72,12 @@ const R=S.round,cl=S.rows.filter(r=>r.cl).length,tp=S.rows.reduce((a,r,i)=>a+pri
 s.innerHTML=`<h1>Winners</h1><div class="mut">${esc(S.user.email)} · <u id="so">sign out</u></div><div class="mut">Scores and tries are saved by the server. This page only reads them.</div>
 <div class="card"><div class="nav"><button id="pv">‹</button><div>Round ${R}<div class="mut">${rl(R)}<br>${rc(R)}</div></div><button id="nx">›</button></div>
 <div class="row" style="margin-top:10px"><label class="mut">Winners shown<input id="nn" type="number" value="${S.n}"></label></div>
-<div class="row" style="margin-top:6px">${[0,1,2,3].map(i=>`<label class="mut">${['1st','2nd','3rd','4th+'][i]} R<input class="pz" data-i="${i}" type="number" value="${S.prz[i]}"></label>`).join('')}</div></div>
+<div class="row" style="margin-top:6px">${[0,1,2].map(i=>`<label class="mut">${['1st','2nd','3rd'][i]} R<input class="pz" data-i="${i}" type="number" value="${S.prz[i]}"></label>`).join('')}</div></div>
 <button class="btn" id="go">${S.busy?'Loading…':'Load results'}</button>${S.msg?`<p class="flag">${esc(S.msg)}</p>`:''}
 ${S.loaded?`<button class="btn alt" id="ow">Official prize claims</button><div class="sum"><div><b>${S.total}</b>players</div><div><b>${cl}/${S.rows.length}</b>claims in</div><div><b>${fm(tp)}</b>prizes</div><div><b>${S.rows.filter(r=>r.dup).length}</b>duplicate flags</div></div>
 <button class="btn" id="pb">Print / save accountant one-pager (PDF)</button><button class="btn alt" id="cv">Download CSV</button>${S.rows.map(card).join('')}`:''}`;
 $('so').onclick=()=>signOut(auth);$('pv').onclick=()=>{S.round=prv(S.round);S.loaded=0;S.rows=[];draw()};$('nx').onclick=()=>{S.round=nxt(S.round);S.loaded=0;S.rows=[];draw()};
-$('nn').onchange=e=>{S.n=Math.max(1,Math.min(50,+e.target.value||13));sv()};document.querySelectorAll('.pz').forEach(e=>e.onchange=()=>{S.prz[+e.dataset.i]=+e.value||0;sv();if(S.loaded)draw()});
-$('go').onclick=load;if(S.loaded){$('ow').onclick=()=>official(S.round);$('pb').onclick=()=>{$('print').innerHTML=pr();window.print()};$('cv').onclick=csv}}
+$('nn').onchange=e=>{S.n=Math.max(1,Math.min(3,+e.target.value||3));S.prz=[S.prz[0]||50,S.prz[1]||20,S.prz[2]||10];sv()};document.querySelectorAll('.pz').forEach(e=>e.onchange=()=>{S.prz[+e.dataset.i]=+e.value||0;sv();if(S.loaded)draw()});
+$('go').onclick=load;if(S.loaded){if($('ow'))$('ow').onclick=()=>official(S.round);$('pb').onclick=()=>{$('print').innerHTML=pr();window.print()};$('cv').onclick=csv}}
 onAuthStateChanged(auth,u=>{S.user=u;if(S.round==null)S.round=lastRound();draw();if(u&&u.email===OWNER&&!S.loaded)load()});
 </script></body></html>

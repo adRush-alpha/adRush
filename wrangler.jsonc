@@ -59,6 +59,7 @@
       "vars": {
         "FIREBASE_PROJECT_ID": "adrush-825e9",
         "SCHEDULE": "open",
+        "QUESTION_DOC": "answers/preview",
         "PRIZE_TABLE": "50,20,10",
         "CLAIM_WINDOW_DAYS": "7",
         "CLAIM_FIRST_ROUND": "0",

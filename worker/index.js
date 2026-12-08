@@ -500,7 +500,7 @@ function kept(player, key, fallback) {
 }
 
 async function readBank(env) {
-  const response = await fsFetch(env, '/answers/current');
+  const response = await fsFetch(env, '/' + (env.QUESTION_DOC || 'answers/current'));
   if (response.status === 404) throw fail('questions', 503);
   if (!response.ok) throw fail('server', 502);
   const doc = await response.json();
@@ -513,15 +513,16 @@ async function readBank(env) {
 }
 
 async function loadBank(env, ctx) {
+  const doc = env.QUESTION_DOC || 'answers/current';
   const now = Date.now();
-  if (bankMem && now - bankMem.at < BANK_TTL_MS) return bankMem.data;
-  const cacheReq = new Request('https://adrush-bank.internal/current');
+  if (bankMem && bankMem.doc === doc && now - bankMem.at < BANK_TTL_MS) return bankMem.data;
+  const cacheReq = new Request('https://adrush-bank.internal/' + doc);
   try {
     if (typeof caches !== 'undefined' && caches.default) {
       const hit = await caches.default.match(cacheReq);
       if (hit) {
         const data = parseBank(await hit.json());
-        bankMem = { at: now, data };
+        bankMem = { at: now, data, doc };
         return data;
       }
     }
@@ -529,7 +530,7 @@ async function loadBank(env, ctx) {
     logErr('bank_cache', e);
   }
   const data = await readBank(env);
-  bankMem = { at: now, data };
+  bankMem = { at: now, data, doc };
   try {
     if (typeof caches !== 'undefined' && caches.default && ctx && ctx.waitUntil) {
       const stored = new Response(JSON.stringify(data), { headers: { 'Cache-Control': 'public, max-age=600' } });

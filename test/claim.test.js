@@ -464,7 +464,10 @@ test('the page asks the server who won and does not write a claim itself', () =>
   assert.equal(page.includes('Winner? Claim your prize'), true);
   assert.equal(page.includes('not prize-eligible'), true);
   assert.equal(page.includes("doc(db,'claims'"), false);
-  assert.equal(page.includes('2,000'), true);
+  assert.equal(page.includes('1st R50'), true);
+  assert.equal(page.includes('${cur()}50'), true);
+  assert.equal(page.includes('Winner? Click here'), true);
+  assert.equal(page.includes('2,000'), false);
   assert.equal(admin.includes("doc(db,'claims'"), false);
   assert.equal(admin.includes('ID last 4'), true);
   assert.equal(admin.includes("'ID number'"), false);
