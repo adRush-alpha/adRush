@@ -2,5 +2,6 @@
   "name": "adRush",
   "line": "Our first Rush",
   "logo": "sponsor-logo.svg",
-  "adSizeMB": 2.5
+  "adSizeMB": 2.5,
+  "adSeconds": 30
 }
